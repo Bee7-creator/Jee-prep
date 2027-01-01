@@ -3,6 +3,7 @@ package com.bubblefloat.jee
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.remember
 import com.bubblefloat.jee.ui.theme.JeeTheme
 
 class MainActivity : ComponentActivity() {
@@ -10,7 +11,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             JeeTheme {
-                PracticeScreen(SampleData.questions)
+                val questions = remember { QuestionRepo.load(applicationContext) }
+                PracticeScreen(questions)
             }
         }
     }

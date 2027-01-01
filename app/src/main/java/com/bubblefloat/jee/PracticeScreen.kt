@@ -30,11 +30,28 @@ fun PracticeScreen(allQuestions: List<Question>) {
     val prefs = remember { context.getSharedPreferences("jee_mvp", Context.MODE_PRIVATE) }
 
     var includeOos by remember { mutableStateOf(false) }
-    val questions = remember(allQuestions, includeOos) {
-        allQuestions.filter { includeOos || !it.isOutOfSyllabus }
+    var subject by remember { mutableStateOf("All") }
+    var chapter by remember { mutableStateOf("All") }
+    var year by remember { mutableStateOf("All") }
+    val questions = remember(allQuestions, includeOos, subject, chapter, year) {
+        allQuestions.filter { q ->
+            (includeOos || !q.isOutOfSyllabus) &&
+                    (subject == "All" || q.subject == subject) &&
+                    (chapter == "All" || q.chapter == chapter) &&
+                    (year == "All" || q.year.toString() == year)
+        }
     }
     if (questions.isEmpty()) {
-        Box(Modifier.fillMaxSize().padding(16.dp)) { Text("No questions match this filter.") }
+        Column(
+            Modifier.fillMaxSize().padding(16.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text("No questions match this filter.")
+            TextButton(onClick = { includeOos = false; subject = "All"; chapter = "All"; year = "All" }) {
+                Text("Reset filters")
+            }
+        }
         return
     }
 
@@ -42,22 +59,41 @@ fun PracticeScreen(allQuestions: List<Question>) {
     val idx = index.coerceIn(0, questions.lastIndex)
     val q = questions[idx]
 
-    // Session state, keyed by question id — survives Next/Prev.
-    val answers = remember { mutableStateMapOf<String, Int>() }
-    val hintStep = remember { mutableStateMapOf<String, Int>() }
-    val mistakeTag = remember { mutableStateMapOf<String, String>() }
-    val elapsed = remember { mutableStateMapOf<String, Int>() }
+    // Persisted state, keyed by question id — survives Next/Prev AND app restarts.
+    val store = remember { LocalStore(prefs) }
+    val answers = remember(allQuestions) {
+        mutableStateMapOf<String, Int>().apply {
+            allQuestions.forEach { q -> store.answer(q.id).takeIf { it >= 0 }?.let { put(q.id, it) } }
+        }
+    }
+    val hintStep = remember(allQuestions) {
+        mutableStateMapOf<String, Int>().apply {
+            allQuestions.forEach { q -> store.hintStep(q.id).takeIf { it > 0 }?.let { put(q.id, it) } }
+        }
+    }
+    val mistakeTag = remember(allQuestions) {
+        mutableStateMapOf<String, String>().apply {
+            allQuestions.forEach { q -> store.mistakeTag(q.id).takeIf { it.isNotBlank() }?.let { put(q.id, it) } }
+        }
+    }
+    val elapsed = remember(allQuestions) {
+        mutableStateMapOf<String, Int>().apply {
+            allQuestions.forEach { q -> store.elapsed(q.id).takeIf { it > 0 }?.let { put(q.id, it) } }
+        }
+    }
     var paused by remember { mutableStateOf(false) }
     var solTab by remember(q.id) { mutableIntStateOf(0) }
 
     // Personal note: auto-saved per question id, restored on revisit.
-    var note by remember(q.id) { mutableStateOf(prefs.getString("note_${q.id}", "") ?: "") }
-    var noteAsHint by remember { mutableStateOf(prefs.getBoolean("note_as_hint", false)) }
+    var note by remember(q.id) { mutableStateOf(store.note(q.id)) }
+    var noteAsHint by remember { mutableStateOf(store.noteAsHint()) }
 
     LaunchedEffect(q.id, paused) {
         if (!paused) while (true) {
             delay(1_000)
-            elapsed[q.id] = (elapsed[q.id] ?: 0) + 1
+            val t = (elapsed[q.id] ?: 0) + 1
+            elapsed[q.id] = t
+            store.saveElapsed(q.id, t)
         }
     }
 
@@ -82,7 +118,7 @@ fun PracticeScreen(allQuestions: List<Question>) {
                 val fg = if (answered && (i == q.correctIndex || i == selected)) Color.White
                 else MaterialTheme.colorScheme.onSurface
                 Card(
-                    onClick = { if (!answered) answers[q.id] = i },
+                    onClick = { if (!answered) { answers[q.id] = i; store.saveAnswer(q.id, i) } },
                     colors = CardDefaults.cardColors(containerColor = bg, contentColor = fg),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                 ) {
@@ -123,7 +159,7 @@ fun PracticeScreen(allQuestions: List<Question>) {
                     TagOptions.forEach { t ->
                         FilterChip(
                             selected = mistakeTag[q.id] == t,
-                            onClick = { mistakeTag[q.id] = t },
+                            onClick = { mistakeTag[q.id] = t; store.saveMistakeTag(q.id, t) },
                             label = { Text(t) },
                             modifier = Modifier.padding(end = 6.dp),
                         )
@@ -140,16 +176,16 @@ fun PracticeScreen(allQuestions: List<Question>) {
 
             // 3-tier hint ladder: Formula → First Step → Full Solution (Standard/Shortcut tabs).
             val step = hintStep[q.id] ?: 0
-            if (step == 0) OutlinedButton(onClick = { hintStep[q.id] = 1 }) { Text("Hint 1 · Formula") }
+            if (step == 0) OutlinedButton(onClick = { hintStep[q.id] = 1; store.saveHintStep(q.id, 1) }) { Text("Hint 1 · Formula") }
             else HintCard("Hint 1 · Formula", q.hint1Formula)
             if (step >= 1) {
                 Spacer(Modifier.height(6.dp))
-                if (step == 1) OutlinedButton(onClick = { hintStep[q.id] = 2 }) { Text("Hint 2 · First Step") }
+                if (step == 1) OutlinedButton(onClick = { hintStep[q.id] = 2; store.saveHintStep(q.id, 2) }) { Text("Hint 2 · First Step") }
                 else HintCard("Hint 2 · First Step", q.hint2FirstStep)
             }
             if (step >= 2) {
                 Spacer(Modifier.height(6.dp))
-                if (step == 2) OutlinedButton(onClick = { hintStep[q.id] = 3 }) { Text("Full Solution") }
+                if (step == 2) OutlinedButton(onClick = { hintStep[q.id] = 3; store.saveHintStep(q.id, 3) }) { Text("Full Solution") }
                 else {
                     TabRow(selectedTabIndex = solTab) {
                         listOf("Standard", "Shortcut").forEachIndexed { ti, label ->
@@ -175,7 +211,7 @@ fun PracticeScreen(allQuestions: List<Question>) {
                 value = note,
                 onValueChange = {
                     note = it
-                    prefs.edit().putString("note_${q.id}", it).apply()
+                    store.saveNote(q.id, it)
                 },
                 label = { Text("Personal note (auto-saved)") },
                 modifier = Modifier.fillMaxWidth(),
@@ -191,7 +227,7 @@ fun PracticeScreen(allQuestions: List<Question>) {
                     checked = noteAsHint,
                     onCheckedChange = {
                         noteAsHint = it
-                        prefs.edit().putBoolean("note_as_hint", it).apply()
+                        store.saveNoteAsHint(it)
                     },
                 )
             }
@@ -242,6 +278,38 @@ fun PracticeScreen(allQuestions: List<Question>) {
         }
         HorizontalDivider()
 
+        // Compact Subject / Chapter / Year filter bar.
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            FilterDropdown(
+                label = "Subject",
+                options = listOf("All") + allQuestions.map { it.subject }.distinct(),
+                selected = subject,
+                onSelect = { subject = it; chapter = "All" },
+            )
+            Spacer(Modifier.width(6.dp))
+            FilterDropdown(
+                label = "Chapter",
+                options = listOf("All") + allQuestions
+                    .filter { subject == "All" || it.subject == subject }
+                    .map { it.chapter }.distinct(),
+                selected = chapter,
+                onSelect = { chapter = it },
+            )
+            Spacer(Modifier.width(6.dp))
+            FilterDropdown(
+                label = "Year",
+                options = listOf("All") + allQuestions.map { it.year }.distinct()
+                    .sortedDescending().map { it.toString() },
+                selected = year,
+                onSelect = { year = it },
+            )
+        }
+
         // Responsive: wide screens split 60/40; portrait stacks vertically.
         BoxWithConstraints(Modifier.fillMaxSize().padding(12.dp)) {
             if (maxWidth > 840.dp) {
@@ -257,6 +325,29 @@ fun PracticeScreen(allQuestions: List<Question>) {
                     Spacer(Modifier.height(16.dp))
                     assistBlock()
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterDropdown(
+    label: String,
+    options: List<String>,
+    selected: String,
+    onSelect: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { expanded = true }) {
+            Text(
+                if (selected == "All") label else "$label: $selected",
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { o ->
+                DropdownMenuItem(text = { Text(o) }, onClick = { onSelect(o); expanded = false })
             }
         }
     }
